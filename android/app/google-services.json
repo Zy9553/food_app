@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1039139360674",
+    "project_id": "nuniverse-4164b",
+    "storage_bucket": "nuniverse-4164b.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1039139360674:android:9c0830898a2c4339ae6cfb",
+        "android_client_info": {
+          "package_name": "com.example.food_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBJR7Fae0FPOUt-SPvFY1UGhcEthZs1Ngg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
