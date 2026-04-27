@@ -32,20 +32,6 @@ class NutritionResultCard extends StatelessWidget {
             NutritionRow(label: '蛋白質', value: '${result.protein} g'),
             NutritionRow(label: '脂肪', value: '${result.fat} g'),
             NutritionRow(label: '碳水', value: '${result.carbs} g'),
-            const SizedBox(height: 20),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('下一步會做「儲存飲食紀錄」功能'),
-                    ),
-                  );
-                },
-                child: const Text('儲存這筆紀錄'),
-              ),
-            ),
           ],
         ),
       ),

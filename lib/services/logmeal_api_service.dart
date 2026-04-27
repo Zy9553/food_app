@@ -14,10 +14,13 @@ class LogMealApiService {
     http.Client? httpClient,
   }) : recognitionUri =
            recognitionUri ??
-           Uri.parse('https://api.logmeal.es/v2/image/recognition/complete'),
+           Uri.parse('https://api.logmeal.com/v2/image/segmentation/complete'),
        _httpClient = httpClient ?? http.Client();
 
-  Future<String> detectFoodName(XFile image) async {
+  Future<List<LogMealFoodCandidate>> detectTopFoodCandidates(
+    XFile image, {
+    int limit = 3,
+  }) async {
     final imageBytes = await image.readAsBytes();
     if (imageBytes.isEmpty) {
       throw const LogMealApiException('圖片內容為空，請重新選擇圖片');
@@ -53,15 +56,45 @@ class LogMealApiService {
       throw const LogMealApiException('LogMeal 回傳格式無法解析');
     }
 
-    final foodName = _extractBestFoodName(decoded);
-    if (foodName.isEmpty) {
+    final candidates = _extractCandidates(decoded);
+    if (candidates.isEmpty) {
+      final fallbackName = _readName(decoded);
+      if (fallbackName.isEmpty) {
+        throw const LogMealApiException('LogMeal 未辨識出可用的食物名稱');
+      }
+
+      return [LogMealFoodCandidate(name: fallbackName, score: 0)];
+    }
+
+    final deduped = <String, _FoodCandidate>{};
+    for (final candidate in candidates) {
+      final key = candidate.name.toLowerCase();
+      final existing = deduped[key];
+      if (existing == null || candidate.score > existing.score) {
+        deduped[key] = candidate;
+      }
+    }
+
+    final sorted = deduped.values.toList()
+      ..sort((a, b) => b.score.compareTo(a.score));
+
+    final safeLimit = limit <= 0 ? 1 : limit;
+    return sorted
+        .take(safeLimit)
+        .map((item) => LogMealFoodCandidate(name: item.name, score: item.score))
+        .toList();
+  }
+
+  Future<String> detectFoodName(XFile image) async {
+    final candidates = await detectTopFoodCandidates(image, limit: 1);
+    if (candidates.isEmpty) {
       throw const LogMealApiException('LogMeal 未辨識出可用的食物名稱');
     }
 
-    return foodName;
+    return candidates.first.name;
   }
 
-  String _extractBestFoodName(Map<String, dynamic> payload) {
+  List<_FoodCandidate> _extractCandidates(Map<String, dynamic> payload) {
     final candidates = <_FoodCandidate>[];
 
     void collectCandidates(dynamic rawList) {
@@ -82,13 +115,23 @@ class LogMealApiService {
     collectCandidates(payload['top_classes']);
     collectCandidates(payload['results']);
 
-    if (candidates.isEmpty) {
-      final fallbackName = _readName(payload);
-      return fallbackName;
+    final segmentationResults = payload['segmentation_results'];
+    if (segmentationResults is List<dynamic>) {
+      for (final segment in segmentationResults) {
+        if (segment is! Map<String, dynamic>) continue;
+        collectCandidates(segment['recognition_results']);
+        collectCandidates(segment['foodFamily']);
+
+        final segmentName = _readName(segment);
+        if (segmentName.isNotEmpty) {
+          candidates.add(
+            _FoodCandidate(name: segmentName, score: _readScore(segment)),
+          );
+        }
+      }
     }
 
-    candidates.sort((a, b) => b.score.compareTo(a.score));
-    return candidates.first.name;
+    return candidates;
   }
 
   String _readName(Map<String, dynamic> raw) {
@@ -145,6 +188,14 @@ class LogMealApiService {
       // Ignore parsing errors and fall back to HTTP status.
     }
 
+    if (statusCode == 401) {
+      return 'LogMeal 驗證失敗，請確認 token 是否正確且未過期';
+    }
+
+    if (statusCode == 403) {
+      return 'LogMeal 拒絕此請求：請改用 APIUser (紅色) token，並確認方案可呼叫 image/segmentation/complete';
+    }
+
     return 'LogMeal API 請求失敗 (HTTP $statusCode)';
   }
 }
@@ -156,6 +207,13 @@ class LogMealApiException implements Exception {
 
   @override
   String toString() => message;
+}
+
+class LogMealFoodCandidate {
+  final String name;
+  final double score;
+
+  const LogMealFoodCandidate({required this.name, required this.score});
 }
 
 class _FoodCandidate {
