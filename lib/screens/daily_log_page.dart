@@ -7,11 +7,13 @@ import '../repository/food_repository.dart';
 class DailyLogPage extends StatefulWidget {
   final FoodRepository repository;
   final String userId;
+  final VoidCallback? onOpenGameMap;
 
   const DailyLogPage({
     super.key,
     required this.repository,
     required this.userId,
+    this.onOpenGameMap,
   });
 
   @override
@@ -66,6 +68,23 @@ class _DailyLogPageState extends State<DailyLogPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _SummaryCard(summary: summary),
+              if (widget.onOpenGameMap != null) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonal(
+                    onPressed: widget.onOpenGameMap,
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.map_outlined),
+                        SizedBox(width: 8),
+                        Text('前往遊戲地圖'),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 16),
               Text(
                 '今日食物紀錄 (${entries.length})',

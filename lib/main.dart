@@ -10,6 +10,7 @@ import 'repository/local_food_repository.dart';
 import 'screens/add_food_page.dart';
 import 'screens/daily_log_page.dart';
 import 'screens/food_search_page.dart';
+import 'screens/game_map_page.dart';
 import 'services/food_search_service.dart';
 import 'services/usda_food_api_service.dart';
 
@@ -128,12 +129,29 @@ class MainTabShell extends StatefulWidget {
 class _MainTabShellState extends State<MainTabShell> {
   int _selectedIndex = 0;
 
-  late final List<Widget> _pages = [
-    FoodSearchPage(repository: widget.repository, userId: widget.userId),
-    DailyLogPage(repository: widget.repository, userId: widget.userId),
-  ];
+  late final List<Widget> _pages;
 
-  static const List<String> _titles = ['食物查詢', '個人飲食紀錄'];
+  static const List<String> _titles = ['食物查詢', '個人飲食紀錄', '遊戲地圖'];
+
+  @override
+  void initState() {
+    super.initState();
+    _pages = [
+      FoodSearchPage(repository: widget.repository, userId: widget.userId),
+      DailyLogPage(
+        repository: widget.repository,
+        userId: widget.userId,
+        onOpenGameMap: _openGameMapTab,
+      ),
+      const GameMapPage(),
+    ];
+  }
+
+  void _openGameMapTab() {
+    setState(() {
+      _selectedIndex = 2;
+    });
+  }
 
   Future<void> _openAddFoodPage() async {
     await Navigator.of(context).push<bool>(
@@ -163,6 +181,10 @@ class _MainTabShellState extends State<MainTabShell> {
           NavigationDestination(
             icon: Icon(Icons.today_outlined),
             label: '飲食紀錄',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.map_outlined),
+            label: '遊戲地圖',
           ),
         ],
         onDestinationSelected: (index) {
