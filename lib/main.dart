@@ -1,5 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 import 'database/database.dart';
@@ -8,11 +12,16 @@ import 'repository/food_repository.dart';
 import 'repository/firebase_food_repository.dart';
 import 'repository/local_food_repository.dart';
 import 'screens/add_food_page.dart';
+import 'screens/ai_nutrition_coach_page.dart';
 import 'screens/daily_log_page.dart';
 import 'screens/food_search_page.dart';
 import 'screens/game_map_page.dart';
+import 'screens/profile_setup_page.dart';
+import 'screens/settings_page.dart';
 import 'services/food_search_service.dart';
 import 'services/usda_food_api_service.dart';
+import 'repository/user_profile_repository.dart';
+import 'models/user_profile.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -24,8 +33,52 @@ Future<void> main() async {
   }
 
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  await _configureEmulators();
 
   runApp(const MyApp());
+}
+
+Future<void> _configureEmulators() async {
+  if (!kDebugMode) return;
+
+  final hostOverride = dotenv.env['FUNCTIONS_EMULATOR_HOST'];
+  const dartDefineHost = String.fromEnvironment('FUNCTIONS_EMULATOR_HOST');
+  final host = _pickFirstHost([
+    hostOverride,
+    dartDefineHost,
+    _defaultEmulatorHost(),
+  ]);
+
+  FirebaseFunctions.instance.useFunctionsEmulator(host, 5001);
+
+  final firestoreHostOverride = dotenv.env['FIRESTORE_EMULATOR_HOST'];
+  const dartDefineFirestoreHost = String.fromEnvironment(
+    'FIRESTORE_EMULATOR_HOST',
+  );
+  final firestoreHost = _pickFirstHost([
+    firestoreHostOverride,
+    dartDefineFirestoreHost,
+    _defaultEmulatorHost(),
+  ]);
+
+  FirebaseFirestore.instance.useFirestoreEmulator(firestoreHost, 8080);
+}
+
+String _defaultEmulatorHost() {
+  if (kIsWeb) return 'localhost';
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    return '127.0.0.1';
+  }
+  return 'localhost';
+}
+
+String _pickFirstHost(List<String?> candidates) {
+  for (final value in candidates) {
+    if (value == null) continue;
+    final trimmed = value.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+  }
+  return 'localhost';
 }
 
 class MyApp extends StatefulWidget {
@@ -38,14 +91,12 @@ class MyApp extends StatefulWidget {
 class _MyAppState extends State<MyApp> {
   late final AppDatabase _db;
   late final FoodRepository _repository;
-  late final String _userId;
   bool _isReady = false;
 
   @override
   void initState() {
     super.initState();
     _db = AppDatabase();
-    _userId = _resolveUserId();
     _initializeAppData();
   }
 
@@ -76,15 +127,6 @@ class _MyAppState extends State<MyApp> {
     });
   }
 
-  String _resolveUserId() {
-    final envUserId = (dotenv.env['FOOD_APP_USER_ID'] ?? '').trim();
-    if (envUserId.isNotEmpty) {
-      return envUserId;
-    }
-
-    return 'demo_user';
-  }
-
   @override
   void dispose() {
     _db.close();
@@ -97,7 +139,7 @@ class _MyAppState extends State<MyApp> {
       title: 'Food App',
       debugShowCheckedModeBanner: false,
       home: _isReady
-          ? MainTabShell(repository: _repository, userId: _userId)
+          ? _ProfileGate(repository: _repository)
           : const _LoadingPage(),
     );
   }
@@ -109,6 +151,176 @@ class _LoadingPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const Scaffold(body: Center(child: CircularProgressIndicator()));
+  }
+}
+
+class _ProfileGate extends StatefulWidget {
+  final FoodRepository repository;
+
+  const _ProfileGate({required this.repository});
+
+  @override
+  State<_ProfileGate> createState() => _ProfileGateState();
+}
+
+class _ProfileGateState extends State<_ProfileGate> {
+  final UserProfileRepository _profileRepository = UserProfileRepository();
+  int _reloadToken = 0;
+
+  void _reloadProfile() {
+    setState(() {
+      _reloadToken++;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<User?>(
+      stream: FirebaseAuth.instance.authStateChanges(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const _LoadingPage();
+        }
+
+        final user = snapshot.data;
+        if (user == null) {
+          return const _AuthRequiredPage();
+        }
+
+        return FutureBuilder<UserProfile?>(
+          key: ValueKey(_reloadToken),
+          future: _profileRepository.fetchProfile(user.uid),
+          builder: (context, profileSnapshot) {
+            if (profileSnapshot.connectionState == ConnectionState.waiting) {
+              return const _LoadingPage();
+            }
+            if (profileSnapshot.hasError) {
+              return _ProfileErrorPage(onRetry: _reloadProfile);
+            }
+            if (profileSnapshot.data == null) {
+              return ProfileSetupPage(onSaved: _reloadProfile);
+            }
+
+            return MainTabShell(repository: widget.repository, userId: user.uid);
+          },
+        );
+      },
+    );
+  }
+}
+
+class _AuthRequiredPage extends StatefulWidget {
+  const _AuthRequiredPage();
+
+  @override
+  State<_AuthRequiredPage> createState() => _AuthRequiredPageState();
+}
+
+class _AuthRequiredPageState extends State<_AuthRequiredPage> {
+  bool _isSigningIn = false;
+  String? _errorMessage;
+
+  Future<void> _signInAnonymously() async {
+    if (_isSigningIn) return;
+    setState(() {
+      _isSigningIn = true;
+      _errorMessage = null;
+    });
+
+    try {
+      await FirebaseAuth.instance.signInAnonymously();
+    } on FirebaseAuthException catch (error) {
+      if (!mounted) return;
+      final message = StringBuffer('登入失敗 (${error.code})');
+      final detail = error.message?.trim();
+      if (detail != null && detail.isNotEmpty) {
+        message.write('\n$detail');
+      }
+      setState(() {
+        _errorMessage = message.toString();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_errorMessage!)),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = '登入失敗：$error';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_errorMessage!)),
+      );
+    } finally {
+      if (!mounted) return;
+      setState(() {
+        _isSigningIn = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('請先登入以使用基本資料設定功能。'),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: _isSigningIn ? null : _signInAnonymously,
+                icon: _isSigningIn
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.login),
+                label: Text(_isSigningIn ? '登入中...' : '匿名登入'),
+              ),
+              if (_errorMessage != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  _errorMessage!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.redAccent),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ProfileErrorPage extends StatelessWidget {
+  final VoidCallback onRetry;
+
+  const _ProfileErrorPage({required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('載入使用者資料失敗。'),
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: onRetry,
+              child: const Text('重新載入'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -131,7 +343,13 @@ class _MainTabShellState extends State<MainTabShell> {
 
   late final List<Widget> _pages;
 
-  static const List<String> _titles = ['食物查詢', '個人飲食紀錄', '遊戲地圖'];
+  static const List<String> _titles = [
+    '食物查詢',
+    '個人飲食紀錄',
+    'AI 營養師',
+    '遊戲地圖',
+    '設定',
+  ];
 
   @override
   void initState() {
@@ -143,13 +361,15 @@ class _MainTabShellState extends State<MainTabShell> {
         userId: widget.userId,
         onOpenGameMap: _openGameMapTab,
       ),
+      const AiNutritionCoachPage(),
       const GameMapPage(),
+      const SettingsPage(),
     ];
   }
 
   void _openGameMapTab() {
     setState(() {
-      _selectedIndex = 2;
+      _selectedIndex = 3;
     });
   }
 
@@ -183,8 +403,16 @@ class _MainTabShellState extends State<MainTabShell> {
             label: '飲食紀錄',
           ),
           NavigationDestination(
+            icon: Icon(Icons.chat_bubble_outline),
+            label: 'AI 營養師',
+          ),
+          NavigationDestination(
             icon: Icon(Icons.map_outlined),
             label: '遊戲地圖',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            label: '設定',
           ),
         ],
         onDestinationSelected: (index) {
